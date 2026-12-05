@@ -1,0 +1,61 @@
+name: Vérifier la redirection du QR code
+
+# Se lance à chaque push sur main qui modifie index.html (donc à chaque changement de DESTINATION),
+# et peut aussi être lancé à la main depuis l'onglet Actions.
+on:
+  push:
+    branches: [main]
+    paths: [index.html]
+  workflow_dispatch:
+
+# Si deux changements sont poussés coup sur coup, seule la vérification du dernier compte.
+concurrency:
+  group: verifier-destination
+  cancel-in-progress: true
+
+permissions:
+  contents: write   # nécessaire pour publier le résultat en commentaire sur le commit
+
+jobs:
+  verifier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Installer un navigateur de test
+        run: |
+          npm install --no-save --no-package-lock playwright@1
+          npx playwright install --with-deps chromium
+
+      - name: Vérifier que la nouvelle destination est en ligne et fonctionne
+        id: verif
+        env:
+          PAGE_URL: https://nochka85.github.io/testqr/
+          TIMEOUT_MIN: "15"
+          RESULTAT_FICHIER: ${{ runner.temp }}/resultat.md
+        run: node .github/scripts/verifier-destination.mjs
+
+      # Publie le résultat en commentaire sur le commit en mentionnant l'auteur du push :
+      # GitHub envoie alors une notification (appli mobile GitHub, e-mail, cloche sur github.com),
+      # que la vérification réussisse ou échoue.
+      - name: Me prévenir par une notification
+        if: always() && steps.verif.outcome != 'skipped' && steps.verif.outcome != 'cancelled'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTAT: ${{ steps.verif.outcome }}
+          RESULTAT_FICHIER: ${{ runner.temp }}/resultat.md
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$RESULTAT" = "success" ]; then
+            titre="✅ Nouvelle destination du QR code vérifiée : elle fonctionne."
+          else
+            titre="❌ Problème avec la nouvelle destination du QR code. Voir le détail ci-dessous."
+          fi
+          detail=$(sed 's/^## .*//' "$RESULTAT_FICHIER" 2>/dev/null || echo "(la vérification s'est arrêtée avant de produire un résumé)")
+          corps=$(printf '@%s %s\n%s\n\n[Voir la vérification complète](%s)' "$GITHUB_ACTOR" "$titre" "$detail" "$RUN_URL")
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/comments" -f body="$corps" > /dev/null
